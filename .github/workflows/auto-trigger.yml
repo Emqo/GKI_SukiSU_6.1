@@ -1,6 +1,6 @@
 name: 上游更新自动构建
 
-# 每天检查一次 SukiSU Ultra (builtin) 和 susfs4ksu (gki-android14-6.1) 有没有新提交，
+# 每天检查一次 SukiSU Nova (Forgejo builtin) 和 simonpunk/susfs4ksu (gki-android14-6.1) 有没有新提交，
 # 有就用默认参数触发 build.yml（构建并发布 Release）。
 # 上次看到的提交记录在 sha 分支的 latest_sha.txt 里。
 #
@@ -30,9 +30,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
-      SUKISU_REPO: https://github.com/SukiSU-Ultra/SukiSU-Ultra.git
+      SUKISU_REPO: https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git
       SUKISU_BRANCH: builtin
-      SUSFS_REPO: https://github.com/ShirkNeko/susfs4ksu.git
+      SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu.git
       SUSFS_BRANCH: gki-android14-6.1
       STATE_BRANCH: sha
       STATE_FILE: latest_sha.txt
@@ -45,15 +45,31 @@ jobs:
       - name: 获取上游最新提交
         id: upstream
         run: |
-          SUKISU_SHA=$(git ls-remote "$SUKISU_REPO" "refs/heads/$SUKISU_BRANCH" | cut -f1)
-          SUSFS_SHA=$(git ls-remote "$SUSFS_REPO" "refs/heads/$SUSFS_BRANCH" | cut -f1)
+          ls_remote_head() {
+            local repo="$1" branch="$2" sha="" attempt
+            for attempt in 1 2 3; do
+              sha=$(git ls-remote "$repo" "refs/heads/$branch" 2>/dev/null | awk 'NR==1 {print $1}' || true)
+              if [ -n "$sha" ]; then
+                printf '%s\n' "$sha"
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "::warning::查询 $repo ($branch) 失败（第 $attempt/3 次），5 秒后重试" >&2
+                sleep 5
+              fi
+            done
+            return 1
+          }
+
+          SUKISU_SHA=$(ls_remote_head "$SUKISU_REPO" "$SUKISU_BRANCH" || true)
+          SUSFS_SHA=$(ls_remote_head "$SUSFS_REPO" "$SUSFS_BRANCH" || true)
           if [ -z "$SUKISU_SHA" ] || [ -z "$SUSFS_SHA" ]; then
             echo "::error::获取上游提交失败 (sukisu=$SUKISU_SHA susfs=$SUSFS_SHA)"
             exit 1
           fi
           echo "sukisu=$SUKISU_SHA" >> "$GITHUB_OUTPUT"
           echo "susfs=$SUSFS_SHA" >> "$GITHUB_OUTPUT"
-          echo "SukiSU ($SUKISU_BRANCH): $SUKISU_SHA"
+          echo "SukiSU Nova ($SUKISU_BRANCH): $SUKISU_SHA"
           echo "susfs4ksu ($SUSFS_BRANCH): $SUSFS_SHA"
 
       - name: 读取上次记录

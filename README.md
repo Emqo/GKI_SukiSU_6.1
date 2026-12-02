@@ -1,4 +1,4 @@
-# GKI 内核构建：SukiSU Ultra + android14-6.1.138（Xiaomi 14）
+# GKI 内核构建：SukiSU Nova + android14-6.1.138（Xiaomi 14）
 
 适配 **Xiaomi 14（houji）** 的 GKI 内核构建仓库，在 GitHub Actions 上构建 `android14-6.1` 的 6.1.138：
 
@@ -6,7 +6,7 @@
 |:---|:---|
 | 适配机型 | Xiaomi 14（houji），国行 OS3.0.306 实机验证 |
 | 内核 | GKI `android14-6.1`，6.1.138（`2025-06` 安全补丁） |
-| Root | [SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra)（开 SUSFS 用 `builtin` 分支，否则用 `main`） |
+| Root | [SukiSU Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)（开 SUSFS 用 `builtin` 分支，否则用 `main`） |
 | 默认开启 | SUSFS、KPM、ZRAM 增强（lz4k / lz4kd）、BBG 防格机、CVE-2026-43499 rtmutex 修复 |
 
 ## 适配说明
@@ -17,11 +17,11 @@
 
 ## 怎么构建
 
-**手动**：Actions → `构建内核 (SukiSU Ultra / android14-6.1.138)` → Run workflow。
+**手动**：Actions → `构建内核 (SukiSU Nova / android14-6.1.138)` → Run workflow。
 上面几项功能都可以单独关掉；`release` 勾上会在构建成功后发 GitHub Release，不勾就只留 artifacts（保留 14 天）。
 
-**自动**：`auto-trigger.yml` 每天 UTC 03:17 检查一次 SukiSU（`builtin` 分支）和
-[ShirkNeko/susfs4ksu](https://github.com/ShirkNeko/susfs4ksu)（`gki-android14-6.1` 分支），有新提交就用默认参数触发构建并发布 Release。
+**自动**：`auto-trigger.yml` 每天 UTC 03:17 检查一次 [SukiSU Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)（`builtin` 分支）和
+[simonpunk/susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)（`gki-android14-6.1` 分支），有新提交就用默认参数触发构建并发布 Release。
 上次看到的提交记录在 `sha` 分支的 `latest_sha.txt` 里。
 
 - 自动触发的构建失败了**不会重试**，要等上游下一次更新，或者手动再跑一次。
@@ -34,7 +34,7 @@ Release（或 Actions artifacts）里有：
 
 - `*-AnyKernel3.zip`：用 SukiSU 管理器 / recovery / Kernel Flasher 刷入
 - `*-boot.img`：已签名的 boot 镜像（未压缩 Image）
-- SukiSU 管理器 APK（`-release` 和 `-release-spoofed` 两个变体，装一个即可）、SUSFS 配套模块
+- SukiSU Nova 管理器 APK（`arm64-v8a`，来自 [Codeberg](https://codeberg.org/zako_nya/SukiSU/releases)）、SUSFS 配套模块
 
 ## 刷机与救砖
 
@@ -45,7 +45,6 @@ Release（或 Actions artifacts）里有：
 - 如果之前用 LKM 方式修补过 init_boot，里面会留着 `kernelsu.ko`；目前在 Xiaomi 14 上实测与内置的 KernelSU 不冲突。
 - 刷坏了：进 fastboot，`fastboot flash boot_<当前槽位> 原厂boot.img`。刷 boot 不会清除数据。
 - 版本串（`uname -r`）和构建时间默认与 Xiaomi 14 原厂内核保持一致，见 `build.yml` 顶部 `STOCK_LOCALVERSION` 和 `build_time` 的默认值；换设备时需要改成对应的值。
-- 「SukiSU 版本信息自定义」目前只在 SukiSU `main` 分支，`builtin` 分支（本仓库用的）合并之后，自动构建会自动带上。
 
 ## 换内核版本
 

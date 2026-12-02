@@ -5,7 +5,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=GKI SukiSU Ultra + SUSFS (Emqo/GKI_SukiSU_6.1)
+kernel.string=GKI SukiSU Nova + SUSFS (Emqo/GKI_SukiSU_6.1)
 do.devicecheck=1
 do.modules=0
 do.systemless=0
@@ -56,7 +56,7 @@ else
 fi
 
 ui_print " "
-ui_print "提示：本内核已内置 KernelSU (SukiSU Ultra)。"
+ui_print "提示：本内核已内置 KernelSU (SukiSU Nova)。"
 ui_print "如果 init_boot 之前被管理器修补过（LKM 模式），"
 ui_print "请先把 init_boot 还原成原厂镜像，否则会出现两套 KernelSU。"
 ui_print " "

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 应用 SUSFS 补丁及 android14-6.1 所需的上下文修复（SukiSU Ultra 内置 SUSFS 支持）
+# 应用 SUSFS 补丁及 android14-6.1 所需的上下文修复（SukiSU Nova 内置 SUSFS 支持）
 # 依赖环境变量：
 #   ANDROID_VERSION KERNEL_VERSION KSU_VARIANT SUB_LEVEL
 #   KERNEL_ROOT SUSFS4KSU
@@ -72,8 +72,8 @@ fi
 
 # 新版内核在 super.c 的 internal.h 之后新增了 trace/hooks/fs.h，
 # 旧版 SUSFS 主补丁以 thaw_super_locked 为上下文插入 extern 声明，会整段被拒绝；
-# 上游 2026-09-15 起已把声明挪到 unnamed_dev_ida 之后，不再依赖这段上下文，
-# 但 ShirkNeko fork 尚未同步（固定提交的旧版补丁不改 super.c），只对旧版补丁做临时调整
+# 上游 2026-09-15 起已把声明挪到 unnamed_dev_ida 之后，不再依赖这段上下文；
+# 保留按补丁内容的条件判断以兼容固定到旧提交的补丁
 SUPER_FS_H_REMOVED=""
 if grep -q '^ static int thaw_super_locked' "$SUSFS_PATCH" \
   && grep -qF '#include <trace/hooks/fs.h>' fs/super.c; then

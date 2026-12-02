@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       use_susfs:
-        description: "内核是否启用 SUSFS（决定 SukiSU 用 builtin 还是 main 分支计算版本号）"
+        description: "内核是否启用 SUSFS（保留接口兼容；SukiSU Nova 统一以 main 分支提交数计算版本号）"
         required: false
         type: boolean
         default: true
@@ -28,7 +28,11 @@ jobs:
       susVer: ${{ steps.get_version.outputs.sversion }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      REPO: SukiSU-Ultra/SukiSU-Ultra
+      FORGEJO_BASE: https://git.zako.shirkneko.top:20004
+      FORGEJO_REPO: shirkneko/SukiSU
+      CODEBERG_BASE: https://codeberg.org
+      CODEBERG_REPO: zako_nya/SukiSU
+      GITHUB_FALLBACK_REPO: SukiSU-Nova/SukiSU-Nova
       USE_SUSFS: ${{ inputs.use_susfs }}
 
     steps:
@@ -40,129 +44,134 @@ jobs:
       - name: 获取 KSU & SUSFS 版本
         id: get_version
         run: |
-          # 与内核构建保持一致：开 SUSFS 用 builtin 分支，否则用 main
-          if [ "$USE_SUSFS" = "true" ]; then
-            KSU_BRANCH=builtin
-          else
-            KSU_BRANCH=main
-          fi
-          git clone -b "$KSU_BRANCH" https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
+          set -euo pipefail
+          CURL_ARGS=(--fail --silent --show-error --location
+            --retry 3 --retry-all-errors --retry-delay 2
+            --connect-timeout 15 --max-time 60)
 
-          cd KernelSU
-          KSU_GIT_VERSION=$(git rev-list --count HEAD)
-          KSU_VERSION=$((40000 + KSU_GIT_VERSION - 2815))
-          echo "SukiSU ($KSU_BRANCH) 版本: $KSU_VERSION"
-          echo "KSU_VERSION=$KSU_VERSION" >> $GITHUB_ENV
+          # 与 SukiSU Nova kernel/kbuild-config/version.mk 保持一致：
+          # 统一以 main 分支提交数计算 KSU_VERSION = 30000 + count(main) + 996
+          KSU_GIT_VERSION=$(curl "${CURL_ARGS[@]}" -D - -o /dev/null \
+            "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO/commits?sha=main&limit=1" 2>/dev/null \
+            | tr -d '\r' | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1 || true)
+
+          if ! [[ "$KSU_GIT_VERSION" =~ ^[0-9]+$ ]]; then
+            echo "::warning::未能从 Forgejo API 读取 X-Total-Count，回退为 git clone 统计提交数"
+            rm -rf KernelSU.git
+            git clone --bare --single-branch -b main "$FORGEJO_BASE/$FORGEJO_REPO.git" KernelSU.git
+            KSU_GIT_VERSION=$(git --git-dir=KernelSU.git rev-list --count HEAD)
+            rm -rf KernelSU.git
+          fi
+
+          KSU_VERSION=$((30000 + KSU_GIT_VERSION + 996))
+          echo "SukiSU Nova (main count=$KSU_GIT_VERSION) 版本: $KSU_VERSION"
+          echo "KSU_VERSION=$KSU_VERSION" >> "$GITHUB_ENV"
 
           INFO="https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android14-6.1/ksu_module_susfs/module.prop"
-          SUS_VERSION=$(curl -fsSL "$INFO" | awk -F '=' '$1 == "version" { print $2 }')
+          SUS_VERSION=$(curl "${CURL_ARGS[@]}" "$INFO" | awk -F '=' '$1 == "version" { print $2 }')
           echo "SUSFS 版本: $SUS_VERSION"
 
-          echo "kversion=$KSU_VERSION" >> $GITHUB_OUTPUT
-          echo "sversion=$SUS_VERSION" >> $GITHUB_OUTPUT
+          echo "kversion=$KSU_VERSION" >> "$GITHUB_OUTPUT"
+          echo "sversion=$SUS_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: 添加 KernelSU 管理器
         id: add_KSU
         continue-on-error: true
         run: |
-          KSUM="manager"
-          FILENAME="build-manager.yml"
+          set -euo pipefail
 
-          # 按内核 KSU 版本选择 Manager，避免 APK 版本领先于内核版本
+          # 按内核 KSU 版本选择 arm64-v8a Manager，避免 APK 版本领先于内核版本
           TARGET_KSU_VERSION="${KSU_VERSION:-}"
           if ! [[ "$TARGET_KSU_VERSION" =~ ^[0-9]+$ ]]; then
             echo "无效的目标 KSU 版本: $TARGET_KSU_VERSION"
             exit 1
           fi
 
-          calculate_run_ksu_version() {
-            local head_sha="$1"
-            if ! git -C KernelSU cat-file -e "$head_sha^{commit}" 2>/dev/null; then
-              git -C KernelSU fetch --no-tags origin "$head_sha" >/dev/null 2>&1 || true
-            fi
-            if ! git -C KernelSU cat-file -e "$head_sha^{commit}" 2>/dev/null; then
-              return 1
-            fi
+          CURL_ARGS=(--fail-with-body --silent --show-error --location
+            --retry 3 --retry-all-errors --retry-delay 2
+            --connect-timeout 15 --max-time 180)
+          WORKDIR=$(mktemp -d)
+          trap 'rm -rf "$WORKDIR"' EXIT
 
-            local git_version
-            git_version=$(git -C KernelSU rev-list --count "$head_sha")
-            echo $((40000 + git_version - 2815))
+          pick_apk_from_release() {
+            local json_file="$1"
+            jq -r '
+              (.assets // [])
+              | map(select((.name | strings | test("arm64-v8a.*\\.apk$")) and (.browser_download_url | strings | length > 0)))
+              | (if length > 0 then .[0] else
+                  ((.assets // []) | map(select((.name | strings | test("-release\\.apk$")) and (.browser_download_url | strings | length > 0))) | .[0])
+                end)
+              | if . then "\(.name)\t\(.browser_download_url)" else empty end
+            ' "$json_file"
           }
 
-          get_manager_artifacts() {
-            local artifacts="$1"
-            printf '%s' "$artifacts" | jq -r --arg needle "$KSUM" \
-              '.artifacts[] | select((.name | ascii_downcase) | contains($needle)) | "\(.name)\t\(.archive_download_url)"'
+          extract_apk_version() {
+            printf '%s\n' "$1" | sed -nE 's/^.*_([0-9]+)-[^-]+(-[^-]+)?-(release|debug)\.apk$/\1/p' | head -n 1
           }
 
-          DOWNLOAD_LIST=""
-          BEST_VERSION=0
-          BEST_BUILD_ID=""
-          BEST_BRANCH=""
-          RUNS_URL="https://api.github.com/repos/$REPO/actions/workflows/$FILENAME/runs?status=success&per_page=30"
+          SELECTED_NAME=""
+          SELECTED_URL=""
+          SELECTED_SOURCE=""
 
-          echo "开始查找不高于 KSU $TARGET_KSU_VERSION 的 Manager 产物..."
-          for PAGE in $(seq 1 10); do
-            echo "--------------------------------------------------"
-            echo "正在检查第 ${PAGE} 页历史构建..."
-            RUNS=$(curl -s -H "Authorization: token $GH_TOKEN" "$RUNS_URL&page=$PAGE")
-            RUN_COUNT=$(printf '%s' "$RUNS" | jq '.workflow_runs | length')
-            if [ "$RUN_COUNT" -eq 0 ]; then
-              break
+          # 依次尝试：Codeberg manager-ci（滚动 CI）-> Codeberg latest（正式版）-> GitHub latest（兜底）
+          SOURCES=(
+            "Codeberg manager-ci|$CODEBERG_BASE/api/v1/repos/$CODEBERG_REPO/releases/tags/manager-ci|"
+            "Codeberg latest|$CODEBERG_BASE/api/v1/repos/$CODEBERG_REPO/releases/latest|"
+            "GitHub latest|https://api.github.com/repos/$GITHUB_FALLBACK_REPO/releases/latest|github"
+          )
+
+          for ENTRY in "${SOURCES[@]}"; do
+            IFS='|' read -r LABEL URL AUTH_MODE <<< "$ENTRY"
+            echo "检查 Manager 来源: $LABEL ($URL)"
+            : > "$WORKDIR/release.json"
+            if [ "$AUTH_MODE" = "github" ]; then
+              if ! curl "${CURL_ARGS[@]}" -H "Authorization: Bearer $GH_TOKEN" -o "$WORKDIR/release.json" "$URL"; then
+                echo "::warning::$LABEL 请求失败，尝试下一个来源"
+                continue
+              fi
+            else
+              if ! curl "${CURL_ARGS[@]}" -o "$WORKDIR/release.json" "$URL"; then
+                echo "::warning::$LABEL 请求失败，尝试下一个来源"
+                continue
+              fi
             fi
 
-            for INDEX in $(seq 0 $((RUN_COUNT - 1))); do
-              BUILD_ID=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].id")
-              HEAD_SHA=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].head_sha")
-              HEAD_BRANCH=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].head_branch")
+            CANDIDATE=$(pick_apk_from_release "$WORKDIR/release.json" || true)
+            if [ -z "$CANDIDATE" ]; then
+              echo "::warning::$LABEL 中未找到 arm64-v8a APK 资产"
+              continue
+            fi
 
-              RUN_KSU_VERSION=$(calculate_run_ksu_version "$HEAD_SHA" || true)
-              if ! [[ "$RUN_KSU_VERSION" =~ ^[0-9]+$ ]]; then
-                echo "跳过构建 $BUILD_ID: 无法根据提交 $HEAD_SHA 计算 KSU 版本"
-                continue
-              fi
-              if [ "$RUN_KSU_VERSION" -gt "$TARGET_KSU_VERSION" ]; then
-                echo "跳过构建 $BUILD_ID ($HEAD_BRANCH): Manager KSU $RUN_KSU_VERSION 高于内核 KSU $TARGET_KSU_VERSION"
-                continue
-              fi
+            IFS=$'\t' read -r APK_NAME APK_URL <<< "$CANDIDATE"
+            APK_VER=$(extract_apk_version "$APK_NAME" || true)
+            if [[ "$APK_VER" =~ ^[0-9]+$ ]] && [ "$APK_VER" -gt "$TARGET_KSU_VERSION" ]; then
+              echo "::warning::跳过 $LABEL ($APK_NAME): Manager KSU $APK_VER 高于内核 KSU $TARGET_KSU_VERSION"
+              continue
+            fi
 
-              ARTIFACTS=$(curl -s -H "Authorization: token $GH_TOKEN" \
-                "https://api.github.com/repos/$REPO/actions/runs/$BUILD_ID/artifacts")
-              CANDIDATE_LIST=$(get_manager_artifacts "$ARTIFACTS")
-              if [ -z "$CANDIDATE_LIST" ]; then
-                echo "跳过构建 $BUILD_ID ($HEAD_BRANCH): 未找到包含 '$KSUM' 的产物"
-                continue
-              fi
-
-              if [ -z "$DOWNLOAD_LIST" ] || [ "$RUN_KSU_VERSION" -gt "$BEST_VERSION" ]; then
-                DOWNLOAD_LIST="$CANDIDATE_LIST"
-                BEST_VERSION="$RUN_KSU_VERSION"
-                BEST_BUILD_ID="$BUILD_ID"
-                BEST_BRANCH="$HEAD_BRANCH"
-                echo "候选 Manager: 构建 $BUILD_ID ($HEAD_BRANCH), KSU $RUN_KSU_VERSION"
-              fi
-
-              if [ "$RUN_KSU_VERSION" -eq "$TARGET_KSU_VERSION" ]; then
-                break 2
-              fi
-            done
+            SELECTED_NAME="$APK_NAME"
+            SELECTED_URL="$APK_URL"
+            SELECTED_SOURCE="$LABEL"
+            echo "选择 Manager: $SELECTED_SOURCE -> $SELECTED_NAME (KSU ${APK_VER:-未知})"
+            break
           done
 
-          if [ -z "$DOWNLOAD_LIST" ]; then
-            echo "未获取到 KSU 版本小于等于 $TARGET_KSU_VERSION 的 Manager artifact 下载地址列表。"
+          if [ -z "$SELECTED_URL" ]; then
+            echo "::error::未能从 Codeberg 或 GitHub 获取不高于 KSU $TARGET_KSU_VERSION 的 arm64-v8a Manager APK"
             exit 1
           fi
-          echo "选择 Manager 构建 $BEST_BUILD_ID ($BEST_BRANCH), KSU $BEST_VERSION"
 
-          echo "$DOWNLOAD_LIST" | while IFS=$'\t' read -r NAME URL; do
-            SAFE_NAME=$(echo "$NAME" | tr '/ ' '__')
-            ZIP_NAME="SukiSU-${SAFE_NAME}(${KSU_VERSION}).zip"
-            echo "下载 $NAME -> $ZIP_NAME"
-            curl -L -H "Authorization: token $GH_TOKEN" -o "$ZIP_NAME" "$URL"
-            mkdir -p "manager-artifacts/$SAFE_NAME"
-            unzip -o "$ZIP_NAME" -d "manager-artifacts/$SAFE_NAME"
-            rm -rf "$ZIP_NAME"
-          done
+          mkdir -p "$WORKDIR/apk"
+          curl "${CURL_ARGS[@]}" -o "$WORKDIR/apk/$SELECTED_NAME" "$SELECTED_URL"
+          if [ ! -s "$WORKDIR/apk/$SELECTED_NAME" ]; then
+            echo "::error::下载的 Manager APK 为空: $SELECTED_NAME"
+            exit 1
+          fi
+
+          rm -rf manager-artifacts
+          mkdir -p manager-artifacts/arm64-v8a
+          mv "$WORKDIR/apk/$SELECTED_NAME" "manager-artifacts/arm64-v8a/$SELECTED_NAME"
+          echo "已下载 Manager APK: manager-artifacts/arm64-v8a/$SELECTED_NAME"
 
       - name: 添加 SUSFS 模块
         id: add_SUSFS

@@ -1,6 +1,6 @@
-name: 构建内核 (SukiSU Ultra / android14-6.1.138)
+name: 构建内核 (SukiSU Nova / android14-6.1.138)
 
-# 适配 Xiaomi 14（houji）的构建：SukiSU Ultra + GKI android14-6.1.138（2025-06 安全补丁）。
+# 适配 Xiaomi 14（houji）的构建：SukiSU Nova + GKI android14-6.1.138（2025-06 安全补丁）。
 # 想换内核版本，只改下面 env 里的四行。
 # 手动触发见下方 inputs；auto-trigger.yml 检测到上游更新时会用默认参数触发本工作流。
 
@@ -260,7 +260,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/anykernel/anykernel.sh" "$GITHUB_WORKSPACE/anykernel/banner" AnyKernel3/
 
           echo "准备补丁资源..."
-          clone_with_retry https://github.com/ShirkNeko/SukiSU_patch.git SukiSU_patch
+          clone_with_retry https://github.com/SukiSU-Nova/SukiSU_patch.git SukiSU_patch
           clone_with_retry https://github.com/Numbersf/Action-Build.git Action-Build --depth=1
 
       - name: 初始化并同步内核源码
@@ -462,53 +462,67 @@ jobs:
         run: |
           # 开启 SUSFS 用 builtin 分支（内置 SUSFS 支持），否则用 main
           if [ "$USE_SUSFS" = "true" ]; then
-            BRANCH="-s builtin"
+            KSU_REF="builtin"
           else
-            BRANCH="-s main"
+            KSU_REF="main"
           fi
 
           # config/config 里 custom=true 且填了 sukisu= 时，固定到指定提交
           CONFIG_FILE="config/config"
           if [ -f "$CONFIG_FILE" ]; then
-            CUSTOM_ENABLED=$(grep "^custom=" "$CONFIG_FILE" | cut -d'=' -f2)
+            CUSTOM_ENABLED=$(grep "^custom=" "$CONFIG_FILE" | cut -d'=' -f2 || true)
             if [ "$CUSTOM_ENABLED" == "true" ]; then
-              SUKISU_COMMIT=$(grep "^sukisu=" "$CONFIG_FILE" | cut -d'=' -f2)
+              SUKISU_COMMIT=$(grep "^sukisu=" "$CONFIG_FILE" | cut -d'=' -f2 || true)
               if [ -n "$SUKISU_COMMIT" ]; then
-                BRANCH="-s $SUKISU_COMMIT"
+                KSU_REF="$SUKISU_COMMIT"
                 echo "SukiSU 使用自定义提交: $SUKISU_COMMIT"
               fi
             fi
           fi
 
-          echo "BRANCH=$BRANCH" >> $GITHUB_ENV
-          echo "KSU 分支: $BRANCH"
+          echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
+          echo "KSU 分支/提交: $KSU_REF"
 
       - name: 添加 SukiSU
         id: ksu
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
-          echo "添加 SukiSU Ultra..."
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" | bash $BRANCH
+          set -euo pipefail
+          FORGEJO_BASE="https://git.zako.shirkneko.top:20004"
+          SETUP_URL="$FORGEJO_BASE/shirkneko/SukiSU/raw/branch/main/kernel/setup.sh"
+
+          echo "添加 SukiSU Nova ($KSU_REF)..."
+          ok=false
+          for attempt in 1 2 3 4 5; do
+            echo "第 $attempt/5 次拉取并集成 SukiSU Nova..."
+            rm -rf KernelSU
+            if curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 20 --max-time 60 \
+                "$SETUP_URL" -o /tmp/sukisu_setup.sh \
+              && bash /tmp/sukisu_setup.sh "$KSU_REF"; then
+              ok=true
+              break
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "::warning::SukiSU Nova 集成失败（第 $attempt/5 次），10 秒后重试"
+              sleep 10
+            fi
+          done
+          rm -f /tmp/sukisu_setup.sh
+          if [ "$ok" != true ]; then
+            echo "::error::SukiSU Nova 集成失败，已用尽 5 次尝试"
+            exit 1
+          fi
 
           if [ -d "KernelSU/.git" ]; then
             KSU_LATEST_COMMIT_DATE=$(git -C KernelSU log -1 --date=format:'%Y-%m-%d %H:%M:%S %z' --format='%cd')
-            echo "KSU_LATEST_COMMIT_DATE=$KSU_LATEST_COMMIT_DATE" >> $GITHUB_ENV
-            echo "commit=$(git -C KernelSU rev-parse HEAD)" >> $GITHUB_OUTPUT
+            echo "KSU_LATEST_COMMIT_DATE=$KSU_LATEST_COMMIT_DATE" >> "$GITHUB_ENV"
+            echo "commit=$(git -C KernelSU rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           else
-            echo "KSU_LATEST_COMMIT_DATE=未知" >> $GITHUB_ENV
-            echo "commit=" >> $GITHUB_OUTPUT
+            echo "KSU_LATEST_COMMIT_DATE=未知" >> "$GITHUB_ENV"
+            echo "commit=" >> "$GITHUB_OUTPUT"
           fi
 
-          # 上游 850149ef 误将 selinux_policy 指针 pol 写成了类型名 policydb。
-          # latest_granting 属于 pol；精确匹配错误赋值，上游修复后自动跳过。
-          RULES_FILE="KernelSU/kernel/selinux/rules.c"
-          if grep -qF 'policydb->latest_granting = old_pol->latest_granting + 1;' "$RULES_FILE"; then
-            echo "修正 SukiSU SELinux latest_granting 赋值中的指针名称"
-            sed -i 's/policydb->latest_granting = old_pol->latest_granting + 1;/pol->latest_granting = old_pol->latest_granting + 1;/' "$RULES_FILE"
-          fi
-
-          # 上游为兼容 4.14 把 fallthrough; 改成了 /* fall through */ 注释（0b666ca），
-          # 6.1 的 clang 开着 -Werror=implicit-fallthrough 不认注释；6.1 有 fallthrough 宏，换回去
+          # 6.1 的 clang 开着 -Werror=implicit-fallthrough 不认注释；若有 /* fall through */ 换回 fallthrough;
           FT_FILES=$(grep -rlE --include='*.c' --include='*.h' '^[[:space:]]*/\*[[:space:]]*fall[- ]?through[[:space:]]*\*/[[:space:]]*$' KernelSU/kernel || true)
           if [ -n "$FT_FILES" ]; then
             echo "把 /* fall through */ 注释换回 fallthrough;："
@@ -521,53 +535,59 @@ jobs:
         env:
           CUSTOM_TAG: ${{ vars.MANAGER_STR }}
         run: |
-          KBUILD_FILE="./kernel/Kbuild"
+          set -euo pipefail
+          VERSION_MK="./kernel/kbuild-config/version.mk"
+          FORGEJO_API="https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU"
 
-          if [ ! -f "$KBUILD_FILE" ]; then
-            echo "未找到 $KBUILD_FILE，跳过 SukiSU 版本标识定制"
-            exit 0
+          if [ ! -f "$VERSION_MK" ]; then
+            echo "::error::未找到 $VERSION_MK，SukiSU Nova 构建配置结构可能已变更"
+            exit 1
           fi
 
           GIT_HASH=$(git rev-parse --short=8 HEAD)
-          BRANCH_NAME="${BRANCH#-s }"
-          if [ -z "$BRANCH_NAME" ] || [ "$BRANCH_NAME" = "$BRANCH" ]; then
+          BRANCH_NAME="${KSU_REF:-}"
+          if [ -z "$BRANCH_NAME" ]; then
             BRANCH_NAME=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
           fi
 
+          # 预先计算确定性的 KSU_VERSION / VERSION_TAG / KSU_VERSION_FULL，
+          # 避免 Bazel 编译阶段在沙盒内依赖外网 curl Forgejo API
+          MAIN_COUNT=$(git rev-list --count origin/main 2>/dev/null || git rev-list --count main 2>/dev/null || true)
+          if ! [[ "$MAIN_COUNT" =~ ^[0-9]+$ ]]; then
+            MAIN_COUNT=$(git rev-list --count HEAD)
+          fi
+          KSU_VERSION=$((30000 + MAIN_COUNT + 996))
+
+          VERSION_TAG=$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 30 \
+            "$FORGEJO_API/releases/latest" 2>/dev/null \
+            | jq -r '.tag_name // empty' | sed 's/^v//' || true)
+          if [ -z "$VERSION_TAG" ]; then
+            VERSION_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/main 2>/dev/null | sed 's/^v//' || true)
+          fi
+          VERSION_TAG="${VERSION_TAG:-3.0.0}"
+
           if [ -n "$CUSTOM_TAG" ]; then
-            VERSION_TEMPLATE="v\$1-${CUSTOM_TAG}@${BRANCH_NAME}[${GIT_HASH}]"
+            VERSION_FULL="v${VERSION_TAG}-${CUSTOM_TAG}@${BRANCH_NAME}[${GIT_HASH}]"
           else
-            VERSION_TEMPLATE="v\$1-$GIT_HASH@$BRANCH_NAME"
+            VERSION_FULL="v${VERSION_TAG}-${GIT_HASH}@${BRANCH_NAME}"
           fi
 
-          awk -v body="$VERSION_TEMPLATE" '
-            BEGIN {
-              in_block = 0
-              replaced = 0
-            }
-            /^[[:space:]]*define get_ksu_version_full$/ {
-              print
-              print body
-              in_block = 1
-              replaced = 1
-              next
-            }
-            in_block && /^[[:space:]]*endef$/ {
-              print
-              in_block = 0
-              next
-            }
-            !in_block {
-              print
-            }
+          awk -v kver="$KSU_VERSION" -v vtag="$VERSION_TAG" -v vfull="$VERSION_FULL" '
+            /^KSU_RELEASE_VER[[:space:]]*:=/  { print "KSU_RELEASE_VER  :="; next }
+            /^RELEASE_COMMITS[[:space:]]*:=/  { print "RELEASE_COMMITS  :="; next }
+            /^KSU_VERSION[[:space:]]*:=/      { print "KSU_VERSION     := " kver; has_ver = 1; next }
+            /^VERSION_TAG[[:space:]]*:=/      { print "VERSION_TAG     := " vtag; has_tag = 1; next }
+            /^KSU_VERSION_FULL[[:space:]]*:=/ { print "KSU_VERSION_FULL := " vfull; has_full = 1; next }
+            { print }
             END {
-              if (!replaced) {
+              if (!has_ver || !has_tag || !has_full) {
                 exit 1
               }
             }
-          ' "$KBUILD_FILE" > "${KBUILD_FILE}.tmp" && mv "${KBUILD_FILE}.tmp" "$KBUILD_FILE"
+          ' "$VERSION_MK" > "${VERSION_MK}.tmp" && mv "${VERSION_MK}.tmp" "$VERSION_MK"
 
-          echo "已更新 get_ksu_version_full 模板: $VERSION_TEMPLATE"
+          echo "已更新 $VERSION_MK:"
+          grep -nE '^(KSU_RELEASE_VER|RELEASE_COMMITS|KSU_VERSION|VERSION_TAG|KSU_VERSION_FULL)[[:space:]]*:=' "$VERSION_MK"
 
       # 在内核源码和 KSU 准备完成后再获取 SUSFS，避免在前期集中拉取。
       - name: 克隆 SUSFS 源码
@@ -611,10 +631,7 @@ jobs:
           SUSFS_BRANCH="gki-${ANDROID_VERSION}-${KERNEL_VERSION}"
 
           echo "克隆 SUSFS (分支: $SUSFS_BRANCH)..."
-          if ! retry clone_susfs https://github.com/ShirkNeko/susfs4ksu.git; then
-            echo "::warning::ShirkNeko 仓库克隆失败（分支 $SUSFS_BRANCH），回退到 simonpunk 原版..."
-            retry clone_susfs https://gitlab.com/simonpunk/susfs4ksu.git
-          fi
+          retry clone_susfs https://gitlab.com/simonpunk/susfs4ksu.git
 
           CONFIG_FILE="config/config"
           if [ -f "$CONFIG_FILE" ]; then
@@ -730,6 +747,9 @@ jobs:
               exit 1
             fi
             echo "CONFIG_KPM=y" >> "$DEFCONFIG"
+          else
+            # 新版 SukiSU Nova Kconfig 中 KPM 默认为 y，未启用时需显式关闭
+            echo "# CONFIG_KPM is not set" >> "$DEFCONFIG"
           fi
 
           sed -i 's/check_defconfig//' ./common/build.config.gki
@@ -739,6 +759,7 @@ jobs:
         run: |
           cat >> "$DEFCONFIG" << 'EOF'
           CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_INLINE_HOOK=y
           CONFIG_KSU_SUSFS_SUS_PATH=y
           CONFIG_KSU_SUSFS_SUS_MOUNT=y
           CONFIG_KSU_SUSFS_SUS_KSTAT=y
@@ -748,6 +769,7 @@ jobs:
           CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
           CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
           CONFIG_KSU_SUSFS_SUS_MAP=y
+          CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
           EOF
 
       - name: 配置内核名称
@@ -1067,9 +1089,9 @@ jobs:
             SUS_COMMIT_LINE="- 本次构建未集成 SUSFS"
           fi
           if [ -n "$KSU_COMMIT" ]; then
-            KSU_COMMIT_LINE="- SukiSU Ultra: [\`${KSU_COMMIT:0:7}\`](https://github.com/SukiSU-Ultra/SukiSU-Ultra/commit/${KSU_COMMIT})"
+            KSU_COMMIT_LINE="- SukiSU Nova: [\`${KSU_COMMIT:0:7}\`](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/commit/${KSU_COMMIT})"
           else
-            KSU_COMMIT_LINE="- SukiSU Ultra: 未获取到提交信息"
+            KSU_COMMIT_LINE="- SukiSU Nova: 未获取到提交信息"
           fi
 
           echo "RELEASE_NAME=Kernel ${KERNEL_VERSION}.${ACTUAL_SUBLEVEL:-$SUB_LEVEL}: SukiSU ${KSU_VER} + ${SUS_LINE}" >> "$GITHUB_ENV"
@@ -1077,7 +1099,7 @@ jobs:
           cat > release_body.md << EOF
           ## GKI Kernel ${KERNEL_VERSION}.${ACTUAL_SUBLEVEL:-$SUB_LEVEL} (${ANDROID_VERSION}-${OS_PATCH_LEVEL})
 
-          **SukiSU Ultra ${KSU_VER}** + **${SUS_LINE}**
+          **SukiSU Nova ${KSU_VER}** + **${SUS_LINE}**
 
           ### 构建配置
 
@@ -1096,8 +1118,7 @@ jobs:
           |:---|:---|
           | \`*-AnyKernel3.zip\` | AnyKernel3 内核刷入包 |
           | \`*-boot.img\` | 已签名的 boot 镜像（未压缩 Image） |
-          | \`*-release.apk\` | SukiSU 管理器 |
-          | \`*-release-spoofed.apk\` | 管理器的 spoofed（伪装）变体；与上一个二选一安装 |
+          | \`*-arm64-v8a-release.apk\` | SukiSU Nova 管理器（arm64-v8a） |
           | SUSFS 模块 \`.zip\` | SUSFS 配套模块 |
 
           ### 刷入步骤
