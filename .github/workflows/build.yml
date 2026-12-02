@@ -1,6 +1,6 @@
-name: 构建内核 (SukiSU Nova / android14-6.1.138)
+name: 构建内核 (SukiSU Nova / android14-6.1.157)
 
-# 适配 Xiaomi 14（houji）的构建：SukiSU Nova + GKI android14-6.1.138（2025-06 安全补丁）。
+# 适配 Xiaomi 14（houji）的构建：SukiSU Nova + GKI android14-6.1.157（2025-12 安全补丁）。
 # 想换内核版本，只改下面 env 里的四行。
 # 手动触发见下方 inputs；auto-trigger.yml 检测到上游更新时会用默认参数触发本工作流。
 
@@ -53,16 +53,16 @@ on:
         description: "自定义构建时间 (可选，N或留空=当前UTC)"
         required: false
         type: string
-        default: "Wed Dec  3 02:05:30 UTC 2025"
+        default: "Tue Aug  4 11:44:32 UTC 2026"
 
 env:
   ANDROID_VERSION: android14
   KERNEL_VERSION: "6.1"
-  SUB_LEVEL: "138"
-  OS_PATCH_LEVEL: "2025-06"
+  SUB_LEVEL: "157"
+  OS_PATCH_LEVEL: "2025-12"
   KSU_VARIANT: SukiSU
-  # 手机原厂 uname -r 里 6.1.138 之后的部分，用来让编出来的版本串和原厂一致
-  STOCK_LOCALVERSION: "-android14-11-g0c3d559bcd85-ab14529422"
+  # 手机原厂 uname -r 里 6.1.157 之后的部分，用来让编出来的版本串和原厂一致
+  STOCK_LOCALVERSION: "-android14-11-g14047afecd8b-ab16012876"
 
 jobs:
   # 下载最新的 SukiSU 管理器 APK 和 SUSFS 模块，同时给出版本号
@@ -73,7 +73,7 @@ jobs:
       use_susfs: ${{ inputs.use_susfs }}
 
   build:
-    name: "android14-6.1.138-2025-06-SukiSU"
+    name: "android14-6.1.157-2025-12-SukiSU"
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:

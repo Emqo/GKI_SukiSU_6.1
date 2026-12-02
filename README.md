@@ -1,11 +1,11 @@
-# GKI 内核构建：SukiSU Nova + android14-6.1.138（Xiaomi 14）
+# GKI 内核构建：SukiSU Nova + android14-6.1.157（Xiaomi 14）
 
-适配 **Xiaomi 14（houji）** 的 GKI 内核构建仓库，在 GitHub Actions 上构建 `android14-6.1` 的 6.1.138：
+适配 **Xiaomi 14（houji）** 的 GKI 内核构建仓库，在 GitHub Actions 上构建 `android14-6.1` 的 6.1.157：
 
 | 项目 | 内容 |
 |:---|:---|
-| 适配机型 | Xiaomi 14（houji），国行 OS3.0.306 实机验证 |
-| 内核 | GKI `android14-6.1`，6.1.138（`2025-06` 安全补丁） |
+| 适配机型 | Xiaomi 14（houji），国行 OS4.0.2.0.XNCCNXM 实机适配 |
+| 内核 | GKI `android14-6.1`，6.1.157（`2025-12` 安全补丁） |
 | Root | [SukiSU Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)（开 SUSFS 用 `builtin` 分支，否则用 `main`） |
 | 默认开启 | SUSFS、KPM、ZRAM 增强（lz4k / lz4kd）、BBG 防格机、CVE-2026-43499 rtmutex 修复 |
 
@@ -17,7 +17,7 @@
 
 ## 怎么构建
 
-**手动**：Actions → `构建内核 (SukiSU Nova / android14-6.1.138)` → Run workflow。
+**手动**：Actions → `构建内核 (SukiSU Nova / android14-6.1.157)` → Run workflow。
 上面几项功能都可以单独关掉；`release` 勾上会在构建成功后发 GitHub Release，不勾就只留 artifacts（保留 14 天）。
 
 **自动**：`auto-trigger.yml` 每天 UTC 03:17 检查一次 [SukiSU Nova](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU)（`builtin` 分支）和
@@ -53,8 +53,8 @@ Release（或 Actions artifacts）里有：
 ```yaml
 ANDROID_VERSION: android14
 KERNEL_VERSION: "6.1"
-SUB_LEVEL: "138"
-OS_PATCH_LEVEL: "2025-06"   # 子版本号与补丁月份的对应关系见 Google 的 GKI 发布说明
+SUB_LEVEL: "157"
+OS_PATCH_LEVEL: "2025-12"   # 子版本号与补丁月份的对应关系见 Google 的 GKI 发布说明
 ```
 
 构建日志里会打印同步下来的实际子版本号，和 `SUB_LEVEL` 不一致时会给出警告。
